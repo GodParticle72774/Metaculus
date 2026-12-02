@@ -1,0 +1,9 @@
+.env
+reports/
+logs/
+__pycache__/
+.venv/
+
+# Local Codex workspace and private tracker scripts
+AGENTS.md
+sync_*.py
