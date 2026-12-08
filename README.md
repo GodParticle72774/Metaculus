@@ -42,22 +42,38 @@ verified. Group comments must match their specific subquestion.
 
 ## Critic and ensemble
 
-The local Qwen 9B critic audits the three reasoning samples before aggregation.
-At most one revision batch is attempted, followed by a final audit. Unresolved
-findings are logged with the reasoning; they do not block normal tournament output.
-A malformed revision retains its original valid sample, with the failure logged.
-An unavailable critic is logged as unresolved. Neither creates a neutral 0.50
-fallback. A model may still legitimately forecast 0.50.
+Three primary-model samples start from different perspectives (reference class,
+scenarios, and counterevidence). The local `gemma4:12b` critic sees each forecast
+and its reasoning in one structured audit. A revise verdict triggers one batch
+of revisions. Each forecaster receives its original sample and the findings.
+The report retains unverified findings and any revision errors. Failed revisions
+retain the original valid sample. Strict quarantine requires a pass verdict.
 
-`--strict-quarantine` opts into debug rejection for unresolved critique or critic/
-revision failures. Default output is the symmetric 20% trimmed median (for three
-samples, ordinary median), clamped to [0.01, 0.99] for binary questions. MC options
-are normalized with a 0.001 floor. Numeric/discrete CDFs are validated on the
-question's actual grid with monotonic probabilities and correct closed/open tails.
-Date and conditional questions remain outside this pipeline.
+Binary and multiple-choice forecasts take the median in log-odds space. Binary
+outputs are clamped to [0.01, 0.99]. Each MC option is pooled and calibrated
+independently, then the vector is normalized with a 0.001 floor. Numeric and
+discrete CDFs use pointwise medians. Each of the N intervals must carry between
+0.01/N and 40/N probability. A closed endpoint is exactly 0 or 1 and each open
+tail must carry at least 0.001 probability.
 
-Logistic recalibration defaults to identity coefficients via `CALIBRATION_INTERCEPT=0`
-and `CALIBRATION_SLOPE=1`; no fitted calibration improvement is claimed.
+### Offline calibration
+
+The default Platt intercept and slope are 0 and 1. To estimate coefficients,
+supply local JSONL with one pre-resolution ensemble per resolved question.
+Use the uncalibrated log-odds median as `prediction`; for multiple choice,
+supply one median per option before final normalization. Example binary record:
+
+```json
+{"question_id":1,"type":"binary","status":"resolved","forecasted_at":"2025-01-01T00:00:00Z","resolved_at":"2025-02-01T00:00:00Z","prediction":0.4,"outcome":1}
+```
+
+Run `python fit_calibration.py resolved.jsonl --kind binary`. For
+`--kind multiple_choice`, use that type in every row and the winning option
+name as the outcome. The fitter rejects mixed or unresolved inputs and forecasts
+dated at or after resolution. It uses ridge regularization toward identity and
+prints coefficients. Evaluate them on separate resolved questions before setting
+`CALIBRATION_INTERCEPT` and `CALIBRATION_SLOPE` for binary forecasts, or
+`MC_CALIBRATION_INTERCEPT` and `MC_CALIBRATION_SLOPE` for multiple choice.
 
 ## Credentials and budgets
 
@@ -65,7 +81,7 @@ The existing `.env` is loaded without modification. Never commit or print secret
 Supported credentials: `METACULUS_TOKEN`, `ASKNEWS_API_KEY` (preferred), or both
 `ASKNEWS_CLIENT_ID` and `ASKNEWS_SECRET`; optional `OPENROUTER_API_KEY`.
 
-The local profile uses Ollama GPT-OSS 20B; the critic uses Qwen 9B with `think=false`.
+The local profile uses Ollama GPT-OSS 20B; the critic uses gemma4:12b with `think=false` and `reasoning_effort="none"` on local requests.
 Tournament profile uses configurable `TOURNAMENT_MODEL` (default
 `openrouter/openai/gpt-5:online`). Before that profile runs, its key must report a
 finite `limit_remaining` above `--openrouter-budget-floor` (default $5). This floor

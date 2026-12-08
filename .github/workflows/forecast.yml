@@ -1,0 +1,142 @@
+# SPDX-License-Identifier: MIT
+name: Metaculus Bot 30m Guarded Forecast
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Execution mode (test or tournament)"
+        required: false
+        default: "test"
+        type: choice
+        options:
+          - test
+          - tournament
+      profile:
+        description: "U.S.-only LLM routing profile (cloud, free, tournament, or local)"
+        required: false
+        default: "free"
+        type: choice
+        options:
+          - cloud
+          - free
+          - tournament
+          - local
+      publish:
+        description: "Publish live forecasts (requires tournament mode; defaults to false/dry-run)"
+        required: false
+        default: false
+        type: boolean
+      tournaments:
+        description: "Comma-separated tournament IDs/slugs (default 33121; zero minibench burn)"
+        required: false
+        default: "33121"
+        type: string
+      max_questions:
+        description: "Maximum questions to forecast in this run"
+        required: false
+        default: "2"
+        type: string
+      allow_minibench_grant_burn:
+        description: "Explicitly unlock HOLD_MINIBENCH (ONLY after Spring 2027 2.5x grant is confirmed!)"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: metaculus-bot-publish
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  forecast:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Execute guarded Metaculus bot (safe dry-run default & HOLD_MINIBENCH lock)
+        env:
+          METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }}
+          ASKNEWS_API_KEY: ${{ secrets.ASKNEWS_API_KEY }}
+          ASKNEWS_CLIENT_ID: ${{ secrets.ASKNEWS_CLIENT_ID }}
+          ASKNEWS_SECRET: ${{ secrets.ASKNEWS_SECRET }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          OPENAI_API_KEY: ""
+          ENABLE_LIVE_PUBLISH: ${{ vars.ENABLE_LIVE_PUBLISH || 'false' }}
+          DEFAULT_TOURNAMENTS: ${{ vars.METACULUS_TOURNAMENTS || '33121' }}
+          DEFAULT_PROFILE: ${{ vars.METACULUS_PROFILE || 'free' }}
+          INPUT_MODE: ${{ inputs.mode || '' }}
+          INPUT_PROFILE: ${{ inputs.profile || '' }}
+          INPUT_PUBLISH: ${{ inputs.publish || 'false' }}
+          INPUT_TOURNAMENTS: ${{ inputs.tournaments || '' }}
+          INPUT_MAX_QUESTIONS: ${{ inputs.max_questions || '2' }}
+          INPUT_ALLOW_MINIBENCH: ${{ inputs.allow_minibench_grant_burn || 'false' }}
+        run: |
+          set -euo pipefail
+          unset OPENAI_API_KEY
+
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            PROFILE="${INPUT_PROFILE:-free}"
+            MAX_Q="${INPUT_MAX_QUESTIONS:-2}"
+            if [ "${INPUT_PUBLISH}" = "true" ] && [ "${INPUT_MODE}" = "tournament" ]; then
+              TOURNAMENTS="${INPUT_TOURNAMENTS:-33121}"
+              EXTRA_FLAGS=()
+              if [ "${INPUT_ALLOW_MINIBENCH}" = "true" ]; then
+                EXTRA_FLAGS+=("--allow-minibench-grant-burn")
+              fi
+              python -B bot.py \
+                --profile "${PROFILE}" \
+                --mode tournament \
+                --publish \
+                --no-revise \
+                --tournaments "${TOURNAMENTS}" \
+                --min-hours-until-close 0.08 \
+                --max-questions "${MAX_Q}" \
+                "${EXTRA_FLAGS[@]}"
+            else
+              python -B bot.py \
+                --profile "${PROFILE}" \
+                --mode test \
+                --dry-run \
+                --max-questions "${MAX_Q}"
+            fi
+          elif [ "${ENABLE_LIVE_PUBLISH}" = "true" ]; then
+            python -B bot.py \
+              --profile "${DEFAULT_PROFILE}" \
+              --mode tournament \
+              --publish \
+              --no-revise \
+              --tournaments "${DEFAULT_TOURNAMENTS}" \
+              --min-hours-until-close 0.08 \
+              --max-questions 3
+          else
+            echo "Safe dry-run default active (vars.ENABLE_LIVE_PUBLISH != 'true'); running testing-area dry-run with zero live writes and zero minibench burn."
+            if [ -n "${METACULUS_TOKEN:-}" ] && { [ -n "${GEMINI_API_KEY:-}" ] || [ -n "${GROQ_API_KEY:-}" ]; }; then
+              python -B bot.py \
+                --profile free \
+                --mode test \
+                --dry-run \
+                --max-questions 1
+            else
+              python -B -m unittest discover -q
+            fi
+          fi
